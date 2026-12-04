@@ -1,6 +1,6 @@
 {
   "name": "opencode-usage-stats-tui",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Token usage statistics for the OpenCode TUI: requests, tokens and cost by model, session and day",
   "type": "module",
   "license": "MIT",

@@ -10,7 +10,7 @@ import {
   formatCost,
   formatDate,
   formatNumber,
-  layoutColumns,
+  layoutTable,
   padEnd,
   padStart,
   parseDate,
@@ -38,13 +38,6 @@ const VIEW_LABEL: Record<View, string> = {
   models: "модели",
   sessions: "сессии",
   days: "дни",
-}
-
-/** Заголовок колонки названий в каждом виде. */
-const VIEW_TITLE: Record<View, string> = {
-  models: "MODEL",
-  sessions: "SESSION",
-  days: "DATE",
 }
 
 export default Plugin.define({
@@ -187,35 +180,68 @@ function UsagePage(props: {
   const days = createMemo(() => props.breakdown()?.days ?? [])
 
   // Общий провайдер убирается из имён моделей — он у всех одинаковый
+  const commonProvider = createMemo(() => {
+    const snapshot = stats()
+    if (!snapshot) return null
+    const providers = new Set(snapshot.models.map((m) => m.providerID))
+    return providers.size === 1 ? [...providers][0] : null
+  })
+
   const modelLabels = createMemo(() => {
     const snapshot = stats()
     if (!snapshot) return []
-    const providers = new Set(snapshot.models.map((m) => m.providerID))
-    const common = providers.size === 1 ? [...providers][0] : null
+    const common = commonProvider()
     return snapshot.models.map((m) => stripProvider(m.label, common))
   })
 
-  /**
-   * Общая раскладка для всех видов.
-   *
-   * Ширина колонки названий считается по самым длинным названиям среди всех
-   * таблиц страницы, поэтому числовые колонки стоят на одних и тех же местах
-   * в каждом виде: и ширина колонки, и расстояние между колонками совпадают.
-   */
+  const formatModel = (model: string) => {
+    const common = commonProvider()
+    return stripProvider(model, common)
+  }
+
   const layout = createMemo(() => {
-    const longest = [
-      ...modelLabels(),
-      ...sessions().map((s) => s.title),
-      ...days().map((d) => d.date),
-    ].reduce((max, label) => Math.max(max, label.length), 5)
-    const { modelWidth, gap } = layoutColumns(longest, width())
-    return { modelWidth, gap }
+    const view = props.view()
+    if (view === "models") {
+      const longest = modelLabels().reduce((max, label) => Math.max(max, label.length), 5)
+      const { widths, gap } = layoutTable([{ longest, min: 6, max: 60 }], width())
+      return { widths, gap }
+    }
+    if (view === "sessions") {
+      const sessionLongest = sessions().reduce((max, s) => Math.max(max, s.title.length), 7)
+      const modelLongest = sessions().reduce((max, s) => Math.max(max, formatModel(s.model).length), 5)
+      const { widths, gap } = layoutTable(
+        [
+          { longest: sessionLongest, min: 6, max: 48 },
+          { longest: modelLongest, min: 6, max: 36 },
+        ],
+        width(),
+      )
+      return { widths, gap }
+    }
+    const sessionLongest = days().reduce((max, d) => Math.max(max, d.sessionTitle.length), 7)
+    const modelLongest = days().reduce((max, d) => Math.max(max, formatModel(d.model).length), 5)
+    const { widths, gap } = layoutTable(
+      [
+        { longest: 10, min: 10, max: 10 },
+        { longest: sessionLongest, min: 6, max: 36 },
+        { longest: modelLongest, min: 6, max: 30 },
+      ],
+      width(),
+    )
+    return { widths, gap }
   })
 
   const headerRow = createMemo(() => {
-    const { modelWidth, gap } = layout()
+    const { widths, gap } = layout()
+    const view = props.view()
+    const cols =
+      view === "models"
+        ? [padEnd("MODEL", widths[0])]
+        : view === "sessions"
+          ? [padEnd("SESSION", widths[0]), padEnd("MODEL", widths[1])]
+          : [padEnd("DATE", widths[0]), padEnd("SESSION", widths[1]), padEnd("MODEL", widths[2])]
     return (
-      padEnd(VIEW_TITLE[props.view()], modelWidth) +
+      cols.join(gap) +
       gap +
       padStart("REQ", COL.req) +
       gap +
@@ -308,7 +334,7 @@ function UsagePage(props: {
               <For each={stats()?.models ?? []}>
                 {(model, index) => (
                   <text fg={theme.text.base}>
-                    {padEnd(truncate(modelLabels()[index()] ?? "", layout().modelWidth), layout().modelWidth)}
+                    {padEnd(truncate(modelLabels()[index()] ?? "", layout().widths[0]), layout().widths[0])}
                     {layout().gap}
                     {padStart(formatNumber(model.steps), COL.req)}
                     {layout().gap}
@@ -330,7 +356,9 @@ function UsagePage(props: {
               <For each={sessions()}>
                 {(session) => (
                   <text fg={theme.text.base}>
-                    {padEnd(truncate(session.title, layout().modelWidth), layout().modelWidth)}
+                    {padEnd(truncate(session.title, layout().widths[0]), layout().widths[0])}
+                    {layout().gap}
+                    {padEnd(truncate(formatModel(session.model), layout().widths[1]), layout().widths[1])}
                     {layout().gap}
                     {padStart(formatNumber(session.steps), COL.req)}
                     {layout().gap}
@@ -352,7 +380,11 @@ function UsagePage(props: {
               <For each={days()}>
                 {(day) => (
                   <text fg={theme.text.base}>
-                    {padEnd(truncate(day.date, layout().modelWidth), layout().modelWidth)}
+                    {padEnd(truncate(day.date, layout().widths[0]), layout().widths[0])}
+                    {layout().gap}
+                    {padEnd(truncate(day.sessionTitle, layout().widths[1]), layout().widths[1])}
+                    {layout().gap}
+                    {padEnd(truncate(formatModel(day.model), layout().widths[2]), layout().widths[2])}
                     {layout().gap}
                     {padStart(formatNumber(day.steps), COL.req)}
                     {layout().gap}
@@ -375,7 +407,7 @@ function UsagePage(props: {
                 <>
                   <text fg={theme.border.base}>{separator()}</text>
                   <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
-                    {padEnd("TOTAL", layout().modelWidth)}
+                    {padEnd("TOTAL", layout().widths[0])}
                     {layout().gap}
                     {padStart(formatNumber(snapshot().steps), COL.req)}
                     {layout().gap}
@@ -396,7 +428,9 @@ function UsagePage(props: {
             <Show when={props.view() === "sessions" && sessions().length > 0}>
               <text fg={theme.border.base}>{separator()}</text>
               <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
-                {padEnd("TOTAL", layout().modelWidth)}
+                {padEnd("TOTAL", layout().widths[0])}
+                {layout().gap}
+                {padEnd("", layout().widths[1])}
                 {layout().gap}
                 {padStart(formatNumber(sessions().reduce((a, s) => a + s.steps, 0)), COL.req)}
                 {layout().gap}
@@ -415,7 +449,11 @@ function UsagePage(props: {
             <Show when={props.view() === "days" && days().length > 0}>
               <text fg={theme.border.base}>{separator()}</text>
               <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
-                {padEnd("TOTAL", layout().modelWidth)}
+                {padEnd("TOTAL", layout().widths[0])}
+                {layout().gap}
+                {padEnd("", layout().widths[1])}
+                {layout().gap}
+                {padEnd("", layout().widths[2])}
                 {layout().gap}
                 {padStart(formatNumber(days().reduce((a, d) => a + d.steps, 0)), COL.req)}
                 {layout().gap}

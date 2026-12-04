@@ -10,20 +10,13 @@ import { Plugin } from "@opencode/plugin/tui";
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { useTerminalDimensions } from "@opentui/solid";
 import { TextAttributes } from "@opentui/core";
-import { COL, formatAgo, formatClock, formatCompact, formatCost, formatDate, formatNumber, layoutColumns, padEnd, padStart, parseDate, stripProvider, truncate } from "./format.js";
+import { COL, formatAgo, formatClock, formatCompact, formatCost, formatDate, formatNumber, layoutTable, padEnd, padStart, parseDate, stripProvider, truncate } from "./format.js";
 import { fetchBreakdown, fetchUsage, rangeLabel, resolveRange, RANGE_PRESETS } from "./data.js";
 const REFRESH_MS = 60_000;
 const VIEW_LABEL = {
   models: "модели",
   sessions: "сессии",
   days: "дни"
-};
-
-/** Заголовок колонки названий в каждом виде. */
-const VIEW_TITLE = {
-  models: "MODEL",
-  sessions: "SESSION",
-  days: "DATE"
 };
 export default Plugin.define({
   id: "usage.stats",
@@ -152,38 +145,90 @@ function UsagePage(props) {
   const days = createMemo(() => props.breakdown()?.days ?? []);
 
   // Общий провайдер убирается из имён моделей — он у всех одинаковый
+  const commonProvider = createMemo(() => {
+    const snapshot = stats();
+    if (!snapshot) return null;
+    const providers = new Set(snapshot.models.map(m => m.providerID));
+    return providers.size === 1 ? [...providers][0] : null;
+  });
   const modelLabels = createMemo(() => {
     const snapshot = stats();
     if (!snapshot) return [];
-    const providers = new Set(snapshot.models.map(m => m.providerID));
-    const common = providers.size === 1 ? [...providers][0] : null;
+    const common = commonProvider();
     return snapshot.models.map(m => stripProvider(m.label, common));
   });
-
-  /**
-   * Общая раскладка для всех видов.
-   *
-   * Ширина колонки названий считается по самым длинным названиям среди всех
-   * таблиц страницы, поэтому числовые колонки стоят на одних и тех же местах
-   * в каждом виде: и ширина колонки, и расстояние между колонками совпадают.
-   */
+  const formatModel = model => {
+    const common = commonProvider();
+    return stripProvider(model, common);
+  };
   const layout = createMemo(() => {
-    const longest = [...modelLabels(), ...sessions().map(s => s.title), ...days().map(d => d.date)].reduce((max, label) => Math.max(max, label.length), 5);
+    const view = props.view();
+    if (view === "models") {
+      const longest = modelLabels().reduce((max, label) => Math.max(max, label.length), 5);
+      const {
+        widths,
+        gap
+      } = layoutTable([{
+        longest,
+        min: 6,
+        max: 60
+      }], width());
+      return {
+        widths,
+        gap
+      };
+    }
+    if (view === "sessions") {
+      const sessionLongest = sessions().reduce((max, s) => Math.max(max, s.title.length), 7);
+      const modelLongest = sessions().reduce((max, s) => Math.max(max, formatModel(s.model).length), 5);
+      const {
+        widths,
+        gap
+      } = layoutTable([{
+        longest: sessionLongest,
+        min: 6,
+        max: 48
+      }, {
+        longest: modelLongest,
+        min: 6,
+        max: 36
+      }], width());
+      return {
+        widths,
+        gap
+      };
+    }
+    const sessionLongest = days().reduce((max, d) => Math.max(max, d.sessionTitle.length), 7);
+    const modelLongest = days().reduce((max, d) => Math.max(max, formatModel(d.model).length), 5);
     const {
-      modelWidth,
+      widths,
       gap
-    } = layoutColumns(longest, width());
+    } = layoutTable([{
+      longest: 10,
+      min: 10,
+      max: 10
+    }, {
+      longest: sessionLongest,
+      min: 6,
+      max: 36
+    }, {
+      longest: modelLongest,
+      min: 6,
+      max: 30
+    }], width());
     return {
-      modelWidth,
+      widths,
       gap
     };
   });
   const headerRow = createMemo(() => {
     const {
-      modelWidth,
+      widths,
       gap
     } = layout();
-    return padEnd(VIEW_TITLE[props.view()], modelWidth) + gap + padStart("REQ", COL.req) + gap + padStart("TOKENS", COL.tokens) + gap + padStart("INPUT", COL.input) + gap + padStart("OUTPUT", COL.output) + gap + padStart("CACHED", COL.cached) + gap + padStart("COST", COL.cost);
+    const view = props.view();
+    const cols = view === "models" ? [padEnd("MODEL", widths[0])] : view === "sessions" ? [padEnd("SESSION", widths[0]), padEnd("MODEL", widths[1])] : [padEnd("DATE", widths[0]), padEnd("SESSION", widths[1]), padEnd("MODEL", widths[2])];
+    return cols.join(gap) + gap + padStart("REQ", COL.req) + gap + padStart("TOKENS", COL.tokens) + gap + padStart("INPUT", COL.input) + gap + padStart("OUTPUT", COL.output) + gap + padStart("CACHED", COL.cached) + gap + padStart("COST", COL.cost);
   });
   const range = createMemo(() => {
     const snapshot = stats();
@@ -358,7 +403,7 @@ function UsagePage(props) {
               },
               children: (model, index) => (() => {
                 var _el$25 = _$createElement("text");
-                _$insert(_el$25, () => padEnd(truncate(modelLabels()[index()] ?? "", layout().modelWidth), layout().modelWidth), null);
+                _$insert(_el$25, () => padEnd(truncate(modelLabels()[index()] ?? "", layout().widths[0]), layout().widths[0]), null);
                 _$insert(_el$25, () => layout().gap, null);
                 _$insert(_el$25, () => padStart(formatNumber(model.steps), COL.req), null);
                 _$insert(_el$25, () => layout().gap, null);
@@ -388,7 +433,9 @@ function UsagePage(props) {
               },
               children: session => (() => {
                 var _el$26 = _$createElement("text");
-                _$insert(_el$26, () => padEnd(truncate(session.title, layout().modelWidth), layout().modelWidth), null);
+                _$insert(_el$26, () => padEnd(truncate(session.title, layout().widths[0]), layout().widths[0]), null);
+                _$insert(_el$26, () => layout().gap, null);
+                _$insert(_el$26, () => padEnd(truncate(formatModel(session.model), layout().widths[1]), layout().widths[1]), null);
                 _$insert(_el$26, () => layout().gap, null);
                 _$insert(_el$26, () => padStart(formatNumber(session.steps), COL.req), null);
                 _$insert(_el$26, () => layout().gap, null);
@@ -418,7 +465,11 @@ function UsagePage(props) {
               },
               children: day => (() => {
                 var _el$27 = _$createElement("text");
-                _$insert(_el$27, () => padEnd(truncate(day.date, layout().modelWidth), layout().modelWidth), null);
+                _$insert(_el$27, () => padEnd(truncate(day.date, layout().widths[0]), layout().widths[0]), null);
+                _$insert(_el$27, () => layout().gap, null);
+                _$insert(_el$27, () => padEnd(truncate(day.sessionTitle, layout().widths[1]), layout().widths[1]), null);
+                _$insert(_el$27, () => layout().gap, null);
+                _$insert(_el$27, () => padEnd(truncate(formatModel(day.model), layout().widths[2]), layout().widths[2]), null);
                 _$insert(_el$27, () => layout().gap, null);
                 _$insert(_el$27, () => padStart(formatNumber(day.steps), COL.req), null);
                 _$insert(_el$27, () => layout().gap, null);
@@ -448,7 +499,7 @@ function UsagePage(props) {
             return _el$28;
           })(), (() => {
             var _el$29 = _$createElement("text");
-            _$insert(_el$29, () => padEnd("TOTAL", layout().modelWidth), null);
+            _$insert(_el$29, () => padEnd("TOTAL", layout().widths[0]), null);
             _$insert(_el$29, () => layout().gap, null);
             _$insert(_el$29, () => padStart(formatNumber(snapshot().steps), COL.req), null);
             _$insert(_el$29, () => layout().gap, null);
@@ -486,7 +537,9 @@ function UsagePage(props) {
               return _el$1;
             })(), (() => {
               var _el$10 = _$createElement("text");
-              _$insert(_el$10, () => padEnd("TOTAL", layout().modelWidth), null);
+              _$insert(_el$10, () => padEnd("TOTAL", layout().widths[0]), null);
+              _$insert(_el$10, () => layout().gap, null);
+              _$insert(_el$10, () => padEnd("", layout().widths[1]), null);
               _$insert(_el$10, () => layout().gap, null);
               _$insert(_el$10, () => padStart(formatNumber(sessions().reduce((a, s) => a + s.steps, 0)), COL.req), null);
               _$insert(_el$10, () => layout().gap, null);
@@ -525,7 +578,11 @@ function UsagePage(props) {
               return _el$11;
             })(), (() => {
               var _el$12 = _$createElement("text");
-              _$insert(_el$12, () => padEnd("TOTAL", layout().modelWidth), null);
+              _$insert(_el$12, () => padEnd("TOTAL", layout().widths[0]), null);
+              _$insert(_el$12, () => layout().gap, null);
+              _$insert(_el$12, () => padEnd("", layout().widths[1]), null);
+              _$insert(_el$12, () => layout().gap, null);
+              _$insert(_el$12, () => padEnd("", layout().widths[2]), null);
               _$insert(_el$12, () => layout().gap, null);
               _$insert(_el$12, () => padStart(formatNumber(days().reduce((a, d) => a + d.steps, 0)), COL.req), null);
               _$insert(_el$12, () => layout().gap, null);

@@ -5,7 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] — 2026-11-11
+## [0.2.0] - 2026-12-05
+
+### Changed
+
+- Sessions view: each row now represents a session+model pair and shows `SESSION`, `MODEL`, and usage metrics for that model in the session.
+- Days view: each row now represents a date+session+model tuple and shows `DATE`, `SESSION`, `MODEL`, and usage metrics (date/session repeat when there are multiple models).
+- Usage breakdown now aggregates assistant-message tokens/cost per model within each session and day, instead of listing model names only.
+
+## [0.1.0] - 2026-11-11
 
 ### Added
 
@@ -21,4 +29,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Published as an npm package with a server part and a TUI part, installed
   with `opencode plugin add opencode-usage-stats-tui`.
 
+[0.2.0]: https://github.com/Kaktus3158/opencode-usage-stats-tui/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Kaktus3158/opencode-usage-stats-tui/releases/tag/v0.1.0

@@ -167,6 +167,35 @@ export const NUMERIC_SUM = COL.req + COL.tokens + COL.input + COL.output + COL.c
 export const GAP_COUNT = 6; // промежутков между MODEL и шестью числовыми колонками
 export const MIN_GAP = 2;
 export const MAX_GAP = 8;
+/**
+ * Раскладывает таблицу по ширине терминала.
+ *
+ * Поддерживает несколько текстовых колонок перед числовыми.
+ * Приоритет: числовые колонки (фиксированы) -> текстовые -> расстояние между колонками.
+ */
+export function layoutTable(columns, width) {
+  const available = width - 6;
+  const gaps = columns.length + GAP_COUNT - 1;
+  const widths = columns.map(col => Math.max(col.min, Math.min(col.max, col.longest)));
+  const fit = gapWidth => widths.reduce((sum, w) => sum + w, 0) + NUMERIC_SUM + gaps * gapWidth;
+  let gapWidth = MIN_GAP;
+  if (fit(MIN_GAP) <= available) {
+    const free = available - widths.reduce((sum, w) => sum + w, 0) - NUMERIC_SUM;
+    gapWidth = Math.max(MIN_GAP, Math.min(MAX_GAP, Math.floor(free / gaps)));
+  }
+  while (gapWidth > 0 && fit(gapWidth) > available) gapWidth--;
+  let overflow = fit(gapWidth) - available;
+  for (let i = widths.length - 1; i >= 0 && overflow > 0; i--) {
+    const shrink = Math.min(overflow, widths[i] - columns[i].min);
+    widths[i] -= shrink;
+    overflow -= shrink;
+  }
+  return {
+    widths,
+    gapWidth,
+    gap: " ".repeat(gapWidth)
+  };
+}
 
 /**
  * Раскладывает таблицу по ширине терминала.
@@ -178,20 +207,18 @@ export const MAX_GAP = 8;
  * Приоритет: числовые колонки (фиксированы) -> название -> расстояние между колонками.
  */
 export function layoutColumns(longest, width) {
-  const available = width - 6;
-  const fit = (m, g) => m + NUMERIC_SUM + GAP_COUNT * g;
-  let modelWidth = Math.min(60, longest);
-  let gapWidth = MIN_GAP;
-  if (fit(modelWidth, MIN_GAP) <= available) {
-    const free = available - modelWidth - NUMERIC_SUM;
-    gapWidth = Math.max(MIN_GAP, Math.min(MAX_GAP, Math.floor(free / GAP_COUNT)));
-  }
-  while (gapWidth > 0 && fit(modelWidth, gapWidth) > available) gapWidth--;
-  const overflow = fit(modelWidth, gapWidth) - available;
-  if (overflow > 0) modelWidth = Math.max(6, modelWidth - overflow);
-  return {
-    modelWidth,
+  const {
+    widths,
     gapWidth,
-    gap: " ".repeat(gapWidth)
+    gap
+  } = layoutTable([{
+    longest,
+    min: 6,
+    max: 60
+  }], width);
+  return {
+    modelWidth: widths[0],
+    gapWidth,
+    gap
   };
 }

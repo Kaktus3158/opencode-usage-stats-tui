@@ -165,40 +165,43 @@ export async function fetchBreakdown(client, range = {
   } = resolveRange(range);
   const sessions = await listAllSessions(client);
   const sessionResults = [];
-  const dayMap = new Map();
+  const dayResults = [];
   await Promise.all(sessions.map(async session => {
     const usage = await sumSession(client, session, from, to);
-    if (!usage || usage.steps === 0) return;
-    sessionResults.push(usage);
-
-    // Разбивка по дням собирается из тех же данных
-    for (const day of usage.days) {
-      const current = dayMap.get(day.date);
-      if (!current) {
-        dayMap.set(day.date, day);
-        continue;
-      }
-      dayMap.set(day.date, {
-        date: current.date,
-        steps: current.steps + day.steps,
-        tokens: current.tokens + day.tokens,
-        input: current.input + day.input,
-        output: current.output + day.output,
-        cached: current.cached + day.cached,
-        cost: current.cost + day.cost,
-        lastUsed: Math.max(current.lastUsed, day.lastUsed)
-      });
-    }
+    if (!usage) return;
+    sessionResults.push(...usage.rows);
+    dayResults.push(...usage.days);
   }));
 
   // Сортировка по последней активности; при равенстве — по токенам
   sessionResults.sort((a, b) => b.lastUsed - a.lastUsed || b.tokens - a.tokens);
-  const days = [...dayMap.values()].sort((a, b) => b.lastUsed - a.lastUsed);
+  dayResults.sort((a, b) => b.lastUsed - a.lastUsed || b.tokens - a.tokens);
   return {
     sessions: sessionResults,
-    days
+    days: dayResults
   };
 }
+function emptyBucket() {
+  return {
+    steps: 0,
+    tokens: 0,
+    input: 0,
+    output: 0,
+    cached: 0,
+    cost: 0,
+    lastUsed: 0
+  };
+}
+function addMessage(bucket, message) {
+  bucket.steps += message.steps;
+  bucket.input += message.input;
+  bucket.output += message.output;
+  bucket.tokens += message.input + message.output + message.reasoning + message.cacheRead + message.cacheWrite;
+  bucket.cached += message.cacheRead + message.cacheWrite;
+  bucket.cost += message.cost;
+  if (message.at > bucket.lastUsed) bucket.lastUsed = message.at;
+}
+
 /**
  * Все сессии всех проектов.
  *
@@ -264,16 +267,8 @@ async function sumSession(client, session, from, to) {
   // Сессия не пересекается с диапазоном — сообщения смотреть незачем
   if (session.time.updated < from) return undefined;
   if (session.time.created > to) return undefined;
-  let steps = 0;
-  let input = 0;
-  let output = 0;
-  let reasoning = 0;
-  let cacheRead = 0;
-  let cacheWrite = 0;
-  let cost = 0;
-  let lastUsed = 0;
-  const models = new Set();
-  const dayMap = new Map();
+  const byModel = new Map();
+  const byDayModel = new Map();
   let cursor;
   let pages = 0;
   let finished = false;
@@ -304,65 +299,63 @@ async function sumSession(client, session, from, to) {
       }
       if (at > to) continue;
       const tokens = message.tokens;
-      const messageInput = tokens?.input ?? 0;
-      const messageOutput = tokens?.output ?? 0;
-      const messageReasoning = tokens?.reasoning ?? 0;
-      const messageCacheRead = tokens?.cache?.read ?? 0;
-      const messageCacheWrite = tokens?.cache?.write ?? 0;
-      const messageCost = message.cost ?? 0;
-      steps++;
-      input += messageInput;
-      output += messageOutput;
-      reasoning += messageReasoning;
-      cacheRead += messageCacheRead;
-      cacheWrite += messageCacheWrite;
-      cost += messageCost;
-      if (at > lastUsed) lastUsed = at;
-      if (message.model) models.add(modelLabel(message.model));
+      const entry = {
+        steps: 1,
+        input: tokens?.input ?? 0,
+        output: tokens?.output ?? 0,
+        reasoning: tokens?.reasoning ?? 0,
+        cacheRead: tokens?.cache?.read ?? 0,
+        cacheWrite: tokens?.cache?.write ?? 0,
+        cost: message.cost ?? 0,
+        at
+      };
+      const model = message.model ? modelLabel(message.model) : "?";
+      const sessionBucket = byModel.get(model) ?? emptyBucket();
+      addMessage(sessionBucket, entry);
+      byModel.set(model, sessionBucket);
       const date = formatDayKey(at);
-      const day = dayMap.get(date);
-      if (!day) {
-        dayMap.set(date, {
-          date,
-          steps: 1,
-          tokens: messageInput + messageOutput + messageReasoning + messageCacheRead + messageCacheWrite,
-          input: messageInput,
-          output: messageOutput,
-          cached: messageCacheRead + messageCacheWrite,
-          cost: messageCost,
-          lastUsed: at
-        });
-      } else {
-        dayMap.set(date, {
-          date,
-          steps: day.steps + 1,
-          tokens: day.tokens + messageInput + messageOutput + messageReasoning + messageCacheRead + messageCacheWrite,
-          input: day.input + messageInput,
-          output: day.output + messageOutput,
-          cached: day.cached + messageCacheRead + messageCacheWrite,
-          cost: day.cost + messageCost,
-          lastUsed: Math.max(day.lastUsed, at)
-        });
-      }
+      const dayKey = `${date}\0${model}`;
+      const dayBucket = byDayModel.get(dayKey) ?? {
+        ...emptyBucket(),
+        date,
+        model
+      };
+      addMessage(dayBucket, entry);
+      byDayModel.set(dayKey, dayBucket);
     }
     cursor = response.cursor?.next ?? undefined;
     pages++;
     if (!cursor) break;
   }
-  if (steps === 0) return undefined;
-  return {
+  if (byModel.size === 0) return undefined;
+  const rows = [...byModel.entries()].map(([model, bucket]) => ({
     id: session.id,
     title: session.title,
     project: session.project,
-    steps,
-    tokens: input + output + reasoning + cacheRead + cacheWrite,
-    input,
-    output,
-    cached: cacheRead + cacheWrite,
-    cost,
-    models: [...models],
-    lastUsed,
-    days: [...dayMap.values()]
+    model,
+    steps: bucket.steps,
+    tokens: bucket.tokens,
+    input: bucket.input,
+    output: bucket.output,
+    cached: bucket.cached,
+    cost: bucket.cost,
+    lastUsed: bucket.lastUsed
+  }));
+  const days = [...byDayModel.values()].map(bucket => ({
+    date: bucket.date,
+    sessionTitle: session.title,
+    model: bucket.model,
+    steps: bucket.steps,
+    tokens: bucket.tokens,
+    input: bucket.input,
+    output: bucket.output,
+    cached: bucket.cached,
+    cost: bucket.cost,
+    lastUsed: bucket.lastUsed
+  }));
+  return {
+    rows,
+    days
   };
 }
 
